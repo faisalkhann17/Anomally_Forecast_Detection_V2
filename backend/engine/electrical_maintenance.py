@@ -14,6 +14,16 @@ MAX_THRESHOLD_ESTIMATE_DAYS = 90
 MINIMUM_ADAPTIVE_HOURLY_POINTS = 48
 MEDIUM_CONFIDENCE_HOURLY_POINTS = 120
 TARGET_HOURLY_POINTS = 240
+# Smallest change that counts as a real trend, per measure. A very steady pump has a tiny
+# normal spread, so "3 x spread" alone can flag a 2% change; the trigger uses whichever
+# margin is larger. ("relative", x) is a fraction of the usual value, ("absolute", x) is
+# in the measure's own unit (PF, or imbalance percentage points).
+MINIMUM_TREND_CHANGE = {
+    "current_avg": ("relative", 0.05),
+    "pf_avg": ("absolute", 0.03),
+    "current_imbalance_pct": ("absolute", 2.0),
+    "voltage_imbalance_pct": ("absolute", 0.5),
+}
 
 
 def _imbalance(values: np.ndarray) -> np.ndarray:
@@ -99,9 +109,16 @@ def _history_confidence(points: int) -> tuple[str, str]:
     return "LOW", "EARLY_LEARNING"
 
 
-def _signal(code: str, label: str, metric: str, direction: str, current: float, baseline: dict, threshold: float, slope: float, *, days: float | None, corroborated: bool) -> dict:
+def _trigger_margin(metric: str, median: float, spread: float) -> float:
+    """Distance from the usual value that counts as a shift: 3 x spread or the minimum real change."""
+    kind, size = MINIMUM_TREND_CHANGE.get(metric, ("absolute", 0.0))
+    minimum = abs(median) * size if kind == "relative" else size
+    return max(3 * spread, minimum)
+
+
+def _signal(code: str, label: str, metric: str, direction: str, current: float, baseline: dict, threshold: float, slope: float, *, days: float | None, corroborated: bool, margin: float) -> dict:
     """Build one explainable slow-degradation advisory signal."""
-    severity = abs(current - baseline["median"]) / max(baseline["spread"] * 3, 1e-6)
+    severity = abs(current - baseline["median"]) / max(margin, 1e-6)
     return {
         "code": code, "label": label, "metric": metric, "direction": direction,
         "current_value": round(current, 4), "baseline_median": baseline["median"], "baseline_spread": baseline["spread"],
@@ -146,7 +163,8 @@ def analyze_electrical_maintenance(hourly_history: pd.DataFrame, profile: dict, 
         values = recent[metric].to_numpy(dtype=float)
         current, slope = float(np.nanmedian(values[-effective_persistence:])), _theil_sen(values) * 24
         median, spread = float(baseline_metric["median"]), max(float(baseline_metric["spread"]), 1e-6)
-        trigger = median + 3 * spread if direction == "HIGH" else median - 3 * spread
+        margin = _trigger_margin(metric, median, spread)
+        trigger = median + margin if direction == "HIGH" else median - margin
         shifted = current > trigger if direction == "HIGH" else current < trigger
         rising = slope > spread / 30 if direction == "HIGH" else slope < -spread / 30
         persisted = np.all(values[-effective_persistence:] > trigger) if direction == "HIGH" else np.all(values[-effective_persistence:] < trigger)
@@ -155,7 +173,7 @@ def analyze_electrical_maintenance(hourly_history: pd.DataFrame, profile: dict, 
         crosses = (threshold - current) / slope if rising and ((direction == "HIGH" and slope > 0) or (direction == "LOW" and slope < 0)) else None
         if crosses is not None and (crosses < 0 or crosses > MAX_THRESHOLD_ESTIMATE_DAYS):
             crosses = None
-        signals.append(_signal(code, label, metric, direction, current, baseline_metric, threshold, slope, days=crosses, corroborated=forecast_code in forecast_codes))
+        signals.append(_signal(code, label, metric, direction, current, baseline_metric, threshold, slope, days=crosses, corroborated=forecast_code in forecast_codes, margin=margin))
     estimated = [item["estimated_days_to_threshold"] for item in signals if item["estimated_days_to_threshold"] is not None]
     earliest = min(estimated) if estimated else None
     state = "NORMAL" if not signals else "ELECTRICAL_THRESHOLD_FORECAST" if earliest is not None else "OBSERVE"

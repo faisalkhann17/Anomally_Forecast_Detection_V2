@@ -4,6 +4,19 @@ All notable changes to the PumpWatch backend. Versions follow
 [Semantic Versioning](https://semver.org/): MAJOR for breaking API or
 configuration changes, MINOR for new features, PATCH for fixes.
 
+## [1.1.3] - 2026-12-08
+
+### Fixed
+- Slow-trend warnings fired on very small changes for very steady pumps. A trend
+  counted as a shift when it moved more than 3 x the pump's normal spread; on a pump
+  whose current varies only about 0.03 A, that is a 2% change (example: ATBC0004,
+  usual 5.27 A, now 5.37 A, safe limit 7.0 A, flagged as "Electrical load creep").
+  The trigger now uses the larger of 3 x spread and a minimum real change: motor
+  current 5% of its usual value, power factor 0.03, current imbalance 2 percentage
+  points, voltage imbalance 0.5 percentage points. Real trends above these sizes are
+  still reported as before; open slow-trend events that no longer meet the rule are
+  resolved on the next scheduled job.
+
 ## [1.1.2] - 2026-11-25
 
 ### Fixed
